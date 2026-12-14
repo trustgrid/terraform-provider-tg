@@ -88,3 +88,26 @@ func TestVPNInterfaceReadProxyARP(t *testing.T) {
 		})
 	}
 }
+
+func TestVPNInterfaceClusterGRE(t *testing.T) {
+	raw := map[string]any{
+		"cluster_fqdn":   "gateway.example.com",
+		"network":        "transit",
+		"interface_name": "tgwc1",
+		"inside_nat":     []any{map[string]any{"local_cidr": "10.0.0.0/24", "network_cidr": "172.16.0.0/24"}},
+		"outside_nat":    []any{map[string]any{"local_cidr": "10.1.0.0/24", "network_cidr": "172.17.0.0/24", "proxy_arp": false}},
+	}
+	d := schema.TestResourceDataRaw(t, VPNInterface().Schema, raw)
+	config, err := hcl.DecodeResourceData[HCLVPNInterface](d)
+	require.NoError(t, err)
+	assert.Equal(t, "/v2/cluster/gateway.example.com/vpn/transit/interface", config.url())
+	assert.Equal(t, "/v2/cluster/gateway.example.com/vpn/transit/interface/tgwc1", config.resourceURL())
+
+	body, err := json.Marshal(config.toTGVPNInterface())
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+"interfaceName":"tgwc1","inDefaultRoute":false,"outDefaultRoute":false,
+"insideNats":[{"localCidr":"10.0.0.0/24","networkCidr":"172.16.0.0/24"}],
+"outsideNats":[{"localCidr":"10.1.0.0/24","networkCidr":"172.17.0.0/24","proxyArp":false}]
+}`, string(body))
+}
