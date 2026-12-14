@@ -52,7 +52,7 @@ type VNetAccessRule struct {
 	LineNumber  int    `tf:"line_number" json:"lineNumber"`
 	Description string `tf:"description" json:"description"`
 
-	NotDest bool `json:"notDest"`
+	NotDest bool `tf:"not_dest" json:"notDest"`
 }
 
 type VNetObject struct {

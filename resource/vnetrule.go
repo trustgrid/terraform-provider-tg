@@ -50,15 +50,22 @@ func VNetAccessRule() *schema.Resource {
 				ValidateFunc: validation.StringInSlice([]string{"any", "icmp", "udp", "tcp"}, false),
 			},
 			"source": {
-				Description:  "Source CIDR",
+				Description:  "Source CIDR, or the name of a network object or network group in this virtual network",
 				Type:         schema.TypeString,
 				Required:     true,
-				ValidateFunc: validation.IsCIDR,
+				ValidateFunc: validation.StringIsNotWhiteSpace,
 			},
 			"dest": {
-				Description: "Destination CIDR or exact string \"public\" or \"private\"",
-				Type:        schema.TypeString,
-				Required:    true,
+				Description:  "Destination CIDR, the name of a network object or network group in this virtual network, or exact string \"public\" or \"private\"",
+				Type:         schema.TypeString,
+				Required:     true,
+				ValidateFunc: validation.StringIsNotWhiteSpace,
+			},
+			"not_dest": {
+				Description: "Match traffic whose destination is NOT `dest`. Defaults to `false`.",
+				Type:        schema.TypeBool,
+				Optional:    true,
+				Default:     false,
 			},
 			"line_number": {
 				Description: "Line Number",
