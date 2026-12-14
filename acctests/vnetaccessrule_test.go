@@ -14,7 +14,7 @@ import (
 )
 
 // A rule whose source is a network group, then the same rule flipped to
-// "not destination": both are things the portal and the API accept.
+// "not destination" and back: all things the portal and the API accept.
 func TestAccVirtualNetworkAccessRule_GroupSourceAndNotDest(t *testing.T) {
 	networkName := newTestVNetName("rule-network-" + acctest.RandStringFromCharSet(8, acctest.CharSetAlphaNum))
 	groupName := newTestVNetName("rule-group-" + acctest.RandStringFromCharSet(8, acctest.CharSetAlphaNum))
@@ -42,6 +42,14 @@ func TestAccVirtualNetworkAccessRule_GroupSourceAndNotDest(t *testing.T) {
 					resource.TestCheckResourceAttr("tg_virtual_network_access_rule.test", "source", groupName),
 					resource.TestCheckResourceAttr("tg_virtual_network_access_rule.test", "not_dest", "true"),
 					checkVNetAccessRuleAPI(provider, networkName, groupName, true),
+				),
+			},
+			{
+				// Back to false: an unset flag must still be sent, or the API keeps true.
+				Config: vnetGroupRuleConfig(networkName, groupName, objectName, false),
+				Check: resource.ComposeTestCheckFunc(
+					resource.TestCheckResourceAttr("tg_virtual_network_access_rule.test", "not_dest", "false"),
+					checkVNetAccessRuleAPI(provider, networkName, groupName, false),
 				),
 			},
 		},
@@ -75,12 +83,14 @@ resource "tg_virtual_network_access_rule" "test" {
   network     = resource.tg_virtual_network.rule_test.name
   action      = "allow"
   protocol    = "tcp"
-  source      = resource.tg_virtual_network_group_membership.test.group
+  source      = resource.tg_virtual_network_group.test.name
   dest        = "10.20.30.0/24"
   not_dest    = %t
   ports       = "443"
   line_number = 10
   description = "group source"
+
+  depends_on = [tg_virtual_network_group_membership.test]
 }
 	`, networkName, groupName, objectName, notDest)
 }

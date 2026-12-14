@@ -88,4 +88,13 @@ func TestVNetAccessRuleNotDestDefaultsToFalse(t *testing.T) {
 	rule, err := hcl.DecodeResourceData[tg.VNetAccessRule](d)
 	require.NoError(t, err)
 	assert.False(t, rule.NotDest)
+
+	// false must be on the wire: an omitted key would leave a rule stuck on true.
+	body, err := json.Marshal(rule)
+	require.NoError(t, err)
+	var sent map[string]any
+	require.NoError(t, json.Unmarshal(body, &sent))
+	notDest, ok := sent["notDest"]
+	require.True(t, ok, "notDest missing from the request body")
+	assert.Equal(t, false, notDest)
 }
