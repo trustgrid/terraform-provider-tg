@@ -21,6 +21,8 @@ const testAgentPrefix = "tf-test-agent-"
 func init() {
 	resource.AddTestSweepers("tg_test_agent", &resource.Sweeper{
 		Name: "tg_test_agent",
+		// An agent with an attachment on it is swept after that attachment.
+		Dependencies: []string{"tg_vpn_attachment"},
 		F: func(_ string) error {
 			ctx := context.Background()
 			client, err := testAPIClient(ctx)
@@ -87,16 +89,25 @@ func newTestAgent(t *testing.T) string {
 		t.Fatalf("error creating agent %s: %v", name, err)
 	}
 
-	var node tg.Node
-	if err := client.Get(ctx, "/node/by-fqdn/"+name+"."+client.Domain, &node); err != nil {
-		t.Fatalf("error looking up agent %s: %v", name, err)
-	}
-
+	// Registered before the lookup below, so an agent whose lookup fails is
+	// still deleted here and not left for the sweeper.
+	fqdn := name + "." + client.Domain
 	t.Cleanup(func() {
-		if err := deleteTestAgent(context.Background(), client, node.UID); err != nil {
+		cctx := context.Background()
+		var created tg.Node
+		if err := client.Get(cctx, "/node/by-fqdn/"+fqdn, &created); err != nil {
+			t.Errorf("error looking up agent %s to delete it: %v", name, err)
+			return
+		}
+		if err := deleteTestAgent(cctx, client, created.UID); err != nil {
 			t.Errorf("error deleting agent %s: %v", name, err)
 		}
 	})
+
+	var node tg.Node
+	if err := client.Get(ctx, "/node/by-fqdn/"+fqdn, &node); err != nil {
+		t.Fatalf("error looking up agent %s: %v", name, err)
+	}
 
 	return node.UID
 }

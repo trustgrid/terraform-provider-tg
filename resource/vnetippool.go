@@ -114,7 +114,7 @@ func vnetIPPoolDiff(_ context.Context, d *schema.ResourceDiff, _ any) error {
 
 	if d.HasChange("description") {
 		old, _ := d.GetChange("description")
-		return fmt.Errorf("description of IP pool %s cannot be changed from %q: the Trustgrid API has no update for IP pools and cannot delete a committed one. Keep the description, or replace the virtual network", d.Id(), old)
+		return fmt.Errorf("description of IP pool %s cannot be changed from %q: the Trustgrid API has no update for IP pools and cannot delete a committed one. Keep the description, or replace the virtual network. If it was changed outside Terraform, take the pool out of state (terraform state rm) and import it again", d.Id(), old)
 	}
 
 	return nil

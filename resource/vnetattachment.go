@@ -120,18 +120,11 @@ func (vn *vpnAttachment) Create(ctx context.Context, d *schema.ResourceData, met
 // attachmentUpdateIP returns the address an update has to send. The API's PUT
 // rebuilds the attachment from the request body, so a body with no ip removes
 // the node's address, and a pool-assigned one is then never released. When the
-// config sets no ip this is the address in state.
+// config sets no ip this is the address in state: ip is optional and computed,
+// so the planned value then equals the state value.
 func attachmentUpdateIP(d *schema.ResourceData) string {
-	if ip, ok := d.Get("ip").(string); ok && ip != "" {
-		return ip
-	}
-
-	old, _ := d.GetChange("ip")
-	if ip, ok := old.(string); ok {
-		return ip
-	}
-
-	return ""
+	ip, _ := d.Get("ip").(string)
+	return ip
 }
 
 func (vn *vpnAttachment) Update(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {

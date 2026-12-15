@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -283,7 +284,11 @@ func TestVPNInterfaceForwardingIsNodeOnly(t *testing.T) {
 		"forwarding":     true,
 	}))
 	require.True(t, diags.HasError())
-	assert.Contains(t, diags[0].Summary+diags[0].Detail, "conflicts with cluster_fqdn")
+	var all strings.Builder
+	for _, dg := range diags {
+		all.WriteString(dg.Summary + dg.Detail + "\n")
+	}
+	assert.Contains(t, all.String(), "conflicts with cluster_fqdn")
 
 	body, err := json.Marshal((&HCLVPNInterface{ClusterFQDN: testClusterFQDN, InterfaceName: "ens192"}).toTGVPNInterface())
 	require.NoError(t, err)

@@ -84,7 +84,9 @@ func newFakeAPI(t *testing.T, handler func(r fakeRequest) (int, any)) (*tg.Clien
 	}))
 	t.Cleanup(srv.Close)
 
-	// tg.Client always goes through http.DefaultClient over https.
+	// tg.Client always goes through http.DefaultClient over https. The swap is
+	// process-wide, so a test that uses this helper must not call t.Parallel:
+	// two fake servers would answer each other's requests.
 	prev := http.DefaultClient.Transport
 	http.DefaultClient.Transport = srv.Client().Transport
 	t.Cleanup(func() { http.DefaultClient.Transport = prev })
