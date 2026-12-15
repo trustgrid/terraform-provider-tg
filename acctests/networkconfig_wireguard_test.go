@@ -103,6 +103,12 @@ data "tg_network_config" "test" {
 				resource.TestCheckResourceAttr("data.tg_network_config.test", "tunnel.0.preshared_key", key),
 			),
 		})
+		if key == presharedKey {
+			steps = append(steps, resource.TestStep{
+				ResourceName: "tg_network_config.test", ImportState: true, ImportStateId: "node/" + nodeID,
+				ImportStateVerify: true,
+			})
+		}
 		steps = append(steps, resource.TestStep{
 			Config: config, PlanOnly: true, ExpectNonEmptyPlan: false,
 			PreConfig: func() {

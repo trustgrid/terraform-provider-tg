@@ -3,9 +3,11 @@ package acctests
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"slices"
 	"strings"
 	"sync"
@@ -15,6 +17,7 @@ import (
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-testing/helper/resource"
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 
 	"github.com/trustgrid/terraform-provider-tg/provider"
 	"github.com/trustgrid/terraform-provider-tg/tg"
@@ -28,13 +31,61 @@ func TestAccBGP_ClusterVPN(t *testing.T) {
 	const imports = network + "/dynamic/import-route"
 	const exports = network + "/dynamic/export-route"
 	const uid = "8b4f2c9e-4d2a-4b8f-9a7c-1e2d3c4b5a6f"
+	const a = "00000000-0000-4000-8000-000000000002"
+	const b = "00000000-0000-4000-8000-000000000003"
+	const baseline = `{"forwarding":true,"interfaces":[{"nic":"ens5","routes":[{"route":"172.31.255.0/24","next":"10.20.1.1"}]}],"tunnels":[{"type":"vnet","name":"other","networkId":123,"enabled":true,"mtu":1430}]}`
+	networks := map[string]map[string]any{}
+	for _, id := range []string{a, b} {
+		var cfg map[string]any
+		require.NoError(t, json.Unmarshal([]byte(baseline), &cfg))
+		networks[id] = cfg
+	}
 	var mu sync.Mutex
 	records := map[string]map[string]any{}
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
 		path := r.URL.Path
-		key := strings.TrimSuffix(strings.TrimSuffix(path, "/"+uid), "/tgwc1")
+		if strings.HasPrefix(path, "/node/") {
+			id := strings.TrimSuffix(strings.TrimPrefix(path, "/node/"), "/config/network")
+			if _, ok := networks[id]; !ok {
+				http.NotFound(w, r)
+				return
+			}
+			if r.Method == "GET" && path == "/node/"+id {
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"config": map[string]any{"network": networks[id]}}))
+				return
+			}
+			assert.Equal(t, "PUT", r.Method)
+			assert.Equal(t, "/node/"+id+"/config/network", path)
+			var cfg map[string]any
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&cfg))
+			tunnels, ok := cfg["tunnels"].([]any)
+			if !ok || !assert.Len(t, tunnels, 2) {
+				http.Error(w, "missing tunnel", 400)
+				return
+			}
+			dest, ip := "172.31.255.10", "169.254.100.1/29"
+			if id == b {
+				dest, ip = "172.31.255.11", "169.254.100.9/29"
+			}
+			gre := tunnels[1].(map[string]any)
+			assert.Contains(t, []float64{1476, 1472}, gre["mtu"])
+			if gre["mtu"] == float64(1472) {
+				assert.Equal(t, "preserve", gre["metadata"])
+			}
+			delete(gre, "metadata")
+			assert.Equal(t, map[string]any{"name": "gre-tgw", "type": "gre", "destination": dest, "ip": ip, "enabled": true, "mtu": gre["mtu"]}, gre)
+			gre["metadata"] = "preserve"
+			cfg["tunnels"] = tunnels[:1]
+			remaining, err := json.Marshal(cfg)
+			assert.NoError(t, err)
+			assert.JSONEq(t, baseline, string(remaining))
+			cfg["tunnels"] = tunnels
+			networks[id] = cfg
+			return
+		}
+		key := strings.TrimSuffix(strings.TrimSuffix(path, "/"+uid), "/gre-tgw")
 		if path == root {
 			key = network
 		}
@@ -60,7 +111,10 @@ func TestAccBGP_ClusterVPN(t *testing.T) {
 				assert.ElementsMatch(t, []string{"networkName", "route"}, slices.Collect(maps.Keys(body)))
 				assert.Equal(t, "transit", body["networkName"])
 			case iface:
-				assert.Equal(t, "tgwc1", body["interfaceName"])
+				for _, cfg := range networks {
+					assert.Len(t, cfg["tunnels"], 2)
+				}
+				assert.Equal(t, "gre-tgw", body["interfaceName"])
 				assert.Len(t, body["insideNats"], 1)
 				assert.Len(t, body["outsideNats"], 1)
 			default:
@@ -83,7 +137,27 @@ func TestAccBGP_ClusterVPN(t *testing.T) {
 	p.ConfigureContextFunc = func(context.Context, *schema.ResourceData) (any, diag.Diagnostics) {
 		return &tg.Client{APIHost: strings.TrimPrefix(server.URL, "https://")}, nil
 	}
-	const initial = `
+	initial := fmt.Sprintf(`
+locals {
+ members = {
+   a = { node = %q, destination = "172.31.255.10", ip = "169.254.100.1/29" }
+   b = { node = %q, destination = "172.31.255.11", ip = "169.254.100.9/29" }
+ }
+}
+resource "tg_network_config" "member" {
+ count = 2
+ node_id = values(local.members)[count.index].node
+ managed_gre = "gre-tgw"
+ tunnel {
+   name = "gre-tgw"
+   type = "gre"
+   destination = values(local.members)[count.index].destination
+   ip = values(local.members)[count.index].ip
+   enabled = true
+   mtu = 1476
+ }
+}
+
 resource "tg_vpn_attachment" "vpn" {
  cluster_fqdn = "gateway.example.com"
  network = "transit"
@@ -92,7 +166,8 @@ resource "tg_vpn_attachment" "vpn" {
 resource "tg_vpn_interface" "gre" {
  cluster_fqdn = tg_vpn_attachment.vpn.cluster_fqdn
  network = tg_vpn_attachment.vpn.network
- interface_name = "tgwc1"
+ interface_name = "gre-tgw"
+ depends_on = [tg_network_config.member]
  inside_nat {
    network_cidr = "10.0.1.0/24"
    local_cidr = "172.16.1.0/24"
@@ -117,10 +192,15 @@ resource "tg_vpn_dynamic_export_route" "out" {
  network_cidr = "10.0.4.0/24"
  metric = 10
 }
-`
-	updated := strings.NewReplacer("metric = 10", "metric = 11", "10.0.0.0/16", "10.0.0.0/17", "172.16.2.0", "172.16.5.0").Replace(initial)
+`, a, b)
+	updated := strings.NewReplacer("mtu = 1476", "mtu = 1472", "metric = 10", "metric = 11", "10.0.0.0/16", "10.0.0.0/17", "172.16.2.0", "172.16.5.0").Replace(initial)
 	resource.Test(t, resource.TestCase{Providers: map[string]*schema.Provider{"tg": p}, Steps: []resource.TestStep{
-		{Config: initial}, {Config: updated},
+		{Config: initial},
+		{ResourceName: `tg_network_config.member[0]`, ImportState: true, ImportStateId: "node/" + a + "/gre/gre-tgw", ImportStateVerify: true},
+		{ResourceName: "tg_vpn_attachment.vpn", ImportState: true, ImportStateId: "cluster/gateway.example.com/transit", ImportStateVerify: true},
+		{ResourceName: "tg_vpn_interface.gre", ImportState: true, ImportStateId: "cluster/gateway.example.com/transit/gre-tgw", ImportStateVerify: true},
+		{Config: strings.Replace(initial, ` managed_gre = "gre-tgw"`, "", 1), PlanOnly: true, ExpectError: regexp.MustCompile("cannot remove managed_gre")},
+		{Config: updated},
 		{Config: updated, PlanOnly: true, ExpectNonEmptyPlan: false},
 	}})
 	mu.Lock()

@@ -16,6 +16,9 @@ import (
 type network struct{}
 
 func validateNetworkConfigDiff(_ context.Context, d *schema.ResourceDiff, _ any) error {
+	if old, next := d.GetChange("managed_gre"); old != "" && next == "" && d.Id() != "" {
+		return errors.New("cannot remove managed_gre in place: import the complete network into a matching full configuration to change ownership")
+	}
 	tf, err := hcl.DecodeResourceDiff[hcl.NetworkConfig](d)
 	if err != nil {
 		return err
@@ -23,6 +26,11 @@ func validateNetworkConfigDiff(_ context.Context, d *schema.ResourceDiff, _ any)
 
 	_, isCluster := d.GetOk("cluster_fqdn")
 
+	if d.NewValueKnown("tunnel") && d.NewValueKnown("managed_gre") {
+		if err := validateGRE(tf.Tunnels, fmt.Sprint(d.Get("managed_gre"))); err != nil {
+			return err
+		}
+	}
 	return validateNetworkConfigInterfaces(tf.Interfaces, isCluster)
 }
 
@@ -51,7 +59,8 @@ func NetworkConfig() *schema.Resource {
 	n := network{}
 
 	return &schema.Resource{
-		Description: "Network Config",
+		Description: "Manage the complete network configuration or use managed_gre for one node tunnel. Import with node/UUID, cluster/FQDN or node/UUID/gre/NAME. Destroy releases ownership and leaves the network in place.",
+		Importer:    &schema.ResourceImporter{StateContext: importNetworkConfig},
 
 		CreateContext: n.Create,
 		ReadContext:   n.Read,
@@ -75,6 +84,14 @@ func NetworkConfig() *schema.Resource {
 				Optional:     true,
 				ForceNew:     true,
 				ExactlyOneOf: []string{"node_id", "cluster_fqdn"},
+			},
+			"managed_gre": {
+				Type:          schema.TypeString,
+				Optional:      true,
+				ForceNew:      true,
+				ConflictsWith: []string{"cluster_fqdn", "interface", "vrf", "dark_mode", "forwarding"},
+				ValidateFunc:  validation.StringIsNotWhiteSpace,
+				Description:   "Manage only the named GRE tunnel on this node. Supply one matching tunnel block. Other network settings are preserved. Use a single network configuration owner per node.",
 			},
 			"dark_mode": {
 				Description: "Dark mode",
@@ -575,8 +592,8 @@ func NetworkConfig() *schema.Resource {
 						"type": {
 							Type:         schema.TypeString,
 							Required:     true,
-							Description:  "Tunnel type",
-							ValidateFunc: validation.StringInSlice([]string{"ipsec", "vnet", "wireguard"}, false),
+							Description:  "Tunnel type (ipsec, vnet, wireguard or gre). GRE requires an IPv4 destination and local IPv4 CIDR.",
+							ValidateFunc: validation.StringInSlice([]string{"ipsec", "vnet", "wireguard", "gre"}, false),
 						},
 						"mtu": {
 							Type:        schema.TypeInt,
@@ -655,6 +672,9 @@ func (nr *network) decodeTFConfig(_ context.Context, d *schema.ResourceData) (tg
 		return tg.NetworkConfig{}, err
 	}
 
+	if err := validateGRE(tf.Tunnels, ""); err != nil {
+		return tg.NetworkConfig{}, err
+	}
 	return tf.ToTG(), nil
 }
 
@@ -678,6 +698,9 @@ func (nr *network) endpoint(d *schema.ResourceData) (string, bool) {
 
 func (nr *network) Create(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	if _, ok := d.GetOk("managed_gre"); ok {
+		return managedGRE(ctx, d, tgc, true)
+	}
 	nc, err := nr.decodeTFConfig(ctx, d)
 	if err != nil {
 		return diag.FromErr(err)
@@ -704,6 +727,9 @@ func (nr *network) Create(ctx context.Context, d *schema.ResourceData, meta any)
 
 func (nr *network) Read(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	if _, ok := d.GetOk("managed_gre"); ok {
+		return managedGRE(ctx, d, tgc, false)
+	}
 
 	id, isCluster := nr.endpoint(d)
 
