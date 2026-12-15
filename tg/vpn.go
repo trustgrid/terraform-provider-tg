@@ -23,6 +23,10 @@ type VPNInterface struct {
 	InsideNATs      []VPNInterfaceNAT `json:"insideNats"`
 	OutsideNATs     []VPNInterfaceNAT `json:"outsideNats"`
 	Description     string            `json:"description,omitempty"`
+	// Forwarding is a pointer so it is sent only when the config sets it,
+	// false included (#290). An agent applies its trustgrid0 NATs only when
+	// this is true. The cluster interface API does not take it.
+	Forwarding *bool `json:"forwarding,omitempty"`
 }
 
 type VPNRoute struct {
