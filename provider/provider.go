@@ -132,6 +132,7 @@ func New(version string) func() *schema.Provider {
 				"tg_virtual_network_attachment":       resource.VNetAttachment(),
 				"tg_virtual_network_group":            resource.VNetGroup(),
 				"tg_virtual_network_group_membership": resource.VNetGroupMembership(),
+				"tg_virtual_network_ip_pool":          resource.VNetIPPool(),
 				"tg_virtual_network_object":           resource.VNetObject(),
 				"tg_virtual_network_port_forward":     resource.VNetPortForward(),
 				"tg_virtual_network_route":            resource.VNetRoute(),
