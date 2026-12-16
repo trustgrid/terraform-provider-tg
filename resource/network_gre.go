@@ -14,13 +14,21 @@ import (
 	"github.com/trustgrid/terraform-provider-tg/tg"
 )
 
-func validateGRE(tunnels []hcl.NetworkTunnel, managed string) error {
+func validateNetworkTunnels(tunnels []hcl.NetworkTunnel, managed string, isCluster bool) error {
 	if managed != "" && (len(tunnels) != 1 || tunnels[0].Name != managed || tunnels[0].Type != "gre") {
 		return errors.New("managed_gre requires exactly one GRE tunnel with the same name")
 	}
+	names := make(map[string]bool, len(tunnels))
 	for _, t := range tunnels {
+		if names[t.Name] {
+			return fmt.Errorf("tunnel names must be unique: %q", t.Name)
+		}
+		names[t.Name] = true
 		if t.Type != "gre" {
 			continue
+		}
+		if isCluster {
+			return errors.New("GRE tunnels must be configured on member nodes")
 		}
 		if !validNetworkComponent(t.Name) {
 			return errors.New("GRE tunnel name must be a valid import path component")
@@ -32,11 +40,16 @@ func validateGRE(tunnels []hcl.NetworkTunnel, managed string) error {
 		if t != allowed {
 			return fmt.Errorf("GRE tunnel %q cannot use IPsec, WireGuard or VNet options", t.Name)
 		}
-		if ip, err := netip.ParsePrefix(t.IP); err != nil || !ip.Addr().Is4() {
+		ip, err := netip.ParsePrefix(t.IP)
+		if err != nil || !ip.Addr().Is4() {
 			return fmt.Errorf("GRE tunnel %q requires an IPv4 ip with prefix length", t.Name)
 		}
-		if dest, err := netip.ParseAddr(t.Destination); err != nil || !dest.Is4() {
+		dest, err := netip.ParseAddr(t.Destination)
+		if err != nil || !dest.Is4() {
 			return fmt.Errorf("GRE tunnel %q requires an IPv4 destination", t.Name)
+		}
+		if ip.Contains(dest) {
+			return fmt.Errorf("GRE tunnel %q destination must be outside %s", t.Name, ip.Masked())
 		}
 		if t.MTU < 1000 || t.MTU > 10000 {
 			return fmt.Errorf("GRE tunnel %q requires MTU between 1000 and 10000", t.Name)
@@ -109,7 +122,7 @@ func managedGRE(ctx context.Context, d *schema.ResourceData, c *tg.Client, write
 	if err != nil {
 		return diag.FromErr(err)
 	}
-	if err := validateGRE(tf.Tunnels, name); err != nil {
+	if err := validateNetworkTunnels(tf.Tunnels, name, false); err != nil {
 		return diag.FromErr(err)
 	}
 	if index >= 0 && d.Id() == "" {

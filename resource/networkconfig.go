@@ -27,7 +27,7 @@ func validateNetworkConfigDiff(_ context.Context, d *schema.ResourceDiff, _ any)
 	_, isCluster := d.GetOk("cluster_fqdn")
 
 	if d.NewValueKnown("tunnel") && d.NewValueKnown("managed_gre") {
-		if err := validateGRE(tf.Tunnels, fmt.Sprint(d.Get("managed_gre"))); err != nil {
+		if err := validateNetworkTunnels(tf.Tunnels, fmt.Sprint(d.Get("managed_gre")), isCluster); err != nil {
 			return err
 		}
 	}
@@ -592,7 +592,7 @@ func NetworkConfig() *schema.Resource {
 						"type": {
 							Type:         schema.TypeString,
 							Required:     true,
-							Description:  "Tunnel type (ipsec, vnet, wireguard or gre). GRE requires an IPv4 destination and local IPv4 CIDR.",
+							Description:  "Tunnel type (ipsec, vnet, wireguard or gre). Configure GRE on each member node. Its IPv4 destination must be outside the local tunnel CIDR. Tunnel names must be unique per device.",
 							ValidateFunc: validation.StringInSlice([]string{"ipsec", "vnet", "wireguard", "gre"}, false),
 						},
 						"mtu": {
@@ -672,7 +672,8 @@ func (nr *network) decodeTFConfig(_ context.Context, d *schema.ResourceData) (tg
 		return tg.NetworkConfig{}, err
 	}
 
-	if err := validateGRE(tf.Tunnels, ""); err != nil {
+	_, isCluster := nr.endpoint(d)
+	if err := validateNetworkTunnels(tf.Tunnels, "", isCluster); err != nil {
 		return tg.NetworkConfig{}, err
 	}
 	return tf.ToTG(), nil
@@ -701,6 +702,8 @@ func (nr *network) Create(ctx context.Context, d *schema.ResourceData, meta any)
 	if _, ok := d.GetOk("managed_gre"); ok {
 		return managedGRE(ctx, d, tgc, true)
 	}
+	tgc.Lock.Lock()
+	defer tgc.Lock.Unlock()
 	nc, err := nr.decodeTFConfig(ctx, d)
 	if err != nil {
 		return diag.FromErr(err)

@@ -2,6 +2,10 @@ package resource
 
 import (
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -14,9 +18,9 @@ import (
 
 func TestNetworkGRE(t *testing.T) {
 	gre := hcl.NetworkTunnel{Type: "gre", Name: "gre-tgw", Enabled: true, IP: "169.254.100.1/29", Destination: "172.31.255.10", MTU: 1476}
-	require.NoError(t, validateGRE([]hcl.NetworkTunnel{gre}, ""))
-	require.Error(t, validateGRE([]hcl.NetworkTunnel{gre}, "different"))
-	require.Error(t, validateGRE([]hcl.NetworkTunnel{gre, gre}, gre.Name))
+	require.NoError(t, validateNetworkTunnels([]hcl.NetworkTunnel{gre}, "", false))
+	require.Error(t, validateNetworkTunnels([]hcl.NetworkTunnel{gre}, "different", false))
+	require.Error(t, validateNetworkTunnels([]hcl.NetworkTunnel{gre, gre}, gre.Name, false))
 	for _, change := range []func(*hcl.NetworkTunnel){
 		func(g *hcl.NetworkTunnel) { g.IP = "169.254.100.1" },
 		func(g *hcl.NetworkTunnel) { g.Destination = "" },
@@ -27,7 +31,7 @@ func TestNetworkGRE(t *testing.T) {
 	} {
 		bad := gre
 		change(&bad)
-		require.Error(t, validateGRE([]hcl.NetworkTunnel{bad}, ""))
+		require.Error(t, validateNetworkTunnels([]hcl.NetworkTunnel{bad}, "", false))
 	}
 	config := hcl.NetworkConfig{Tunnels: []hcl.NetworkTunnel{gre}}
 	payload, err := json.Marshal(config.ToTG())
@@ -65,4 +69,65 @@ func TestNetworkImports(t *testing.T) {
 		_, err := importNetworkConfig(t.Context(), d, nil)
 		require.Error(t, err)
 	}
+}
+
+// All of these resources replace the same network document. Check that a
+// concurrent edit cannot lose a sibling's changes between GET and PUT.
+func TestParallelNetworkEdits(t *testing.T) {
+	const node = "00000000-0000-4000-8000-000000000002"
+	client := &tg.Client{}
+	network := tg.NetworkConfig{Interfaces: []tg.NetworkInterface{{NIC: "ens5"}}}
+	var mu sync.Mutex
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if client.Lock.TryLock() {
+			client.Lock.Unlock()
+			t.Error("network edit did not hold the shared lock")
+		}
+		switch r.Method + " " + r.URL.Path {
+		case "GET /node/" + node:
+			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"config": map[string]any{"network": network}}))
+		case "PUT /node/" + node + "/config/network":
+			var updated tg.NetworkConfig
+			assert.NoError(t, json.NewDecoder(r.Body).Decode(&updated))
+			network = updated
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer server.Close()
+	client.APIHost = strings.TrimPrefix(server.URL, "https://")
+	previous := http.DefaultClient
+	http.DefaultClient = server.Client()
+	defer func() { http.DefaultClient = previous }()
+
+	edits := []struct {
+		resource *schema.Resource
+		args     map[string]any
+	}{
+		{NetworkConfig(), map[string]any{"managed_gre": "gre-tgw", "tunnel": []any{map[string]any{
+			"name": "gre-tgw", "enabled": true, "type": "gre", "ip": "169.254.100.1/29", "destination": "172.31.255.10", "mtu": 1476,
+		}}}},
+		{NodeInterfaceRoute(), map[string]any{"nic": "ens5", "route": "172.31.255.0/24", "next_hop": "10.20.1.1"}},
+		{NodeInterfaceVLAN(), map[string]any{"nic": "ens5", "vlan_id": 10, "ip": "192.0.2.1/24"}},
+	}
+	var wg sync.WaitGroup
+	for _, edit := range edits {
+		edit.args["node_id"] = node
+		d := schema.TestResourceDataRaw(t, edit.resource.Schema, edit.args)
+		wg.Go(func() { assert.Empty(t, edit.resource.CreateContext(t.Context(), d, client)) })
+	}
+	wg.Wait()
+	// Reconfiguring the interface itself must retain its separately managed children.
+	iface := NodeInterface()
+	d := schema.TestResourceDataRaw(t, iface.Schema, map[string]any{"node_id": node, "nic": "ens5", "mtu": 1500})
+	require.Empty(t, iface.UpdateContext(t.Context(), d, client))
+	mu.Lock()
+	defer mu.Unlock()
+	require.Len(t, network.Interfaces, 1)
+	assert.Equal(t, 1500, network.Interfaces[0].MTU)
+	assert.Len(t, network.Interfaces[0].Routes, 1)
+	assert.Len(t, network.Interfaces[0].SubInterfaces, 1)
+	assert.Len(t, network.Tunnels, 1)
 }

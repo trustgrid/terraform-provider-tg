@@ -36,6 +36,8 @@ func TestAccBGP_Lifecycle(t *testing.T) {
 	var g, export map[string]any
 	var rows []map[string]any
 	var moved, cleared, removed bool
+	var staleRouter bool
+	var groupReads int
 	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
@@ -45,9 +47,19 @@ func TestAccBGP_Lifecycle(t *testing.T) {
 		}
 		switch r.Method + " " + r.URL.Path {
 		case "GET /node/" + node:
+			// Simulate a stale node snapshot after a PUT or after discovering a new group ID.
+			if g != nil {
+				groupReads++
+			}
+			if staleRouter || groupReads == 2 {
+				staleRouter = false
+				assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"config": map[string]any{}}))
+				return
+			}
 			assert.NoError(t, json.NewEncoder(w).Encode(map[string]any{"config": map[string]any{"_bgp": router}}))
 			return
 		case "PUT " + base:
+			staleRouter = body["enabled"] == true
 			assert.NotContains(t, body, "groups")
 			if body["client"] == true {
 				assert.NotContains(t, body, "med")
@@ -57,6 +69,7 @@ func TestAccBGP_Lifecycle(t *testing.T) {
 				router[k] = v
 			}
 		case "POST " + base + "/peer-groups":
+			assert.Nil(t, g, "readback retries must not recreate the group")
 			g = body
 			g["_id"] = group
 			router["groups"] = []any{g}

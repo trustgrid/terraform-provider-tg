@@ -207,3 +207,33 @@ resource "tg_vpn_dynamic_export_route" "out" {
 	defer mu.Unlock()
 	assert.Empty(t, records)
 }
+
+func TestAccBGP_InvalidGRE(t *testing.T) {
+	const tunnel = `
+ tunnel {
+   name = "gre-tgw"
+   type = "gre"
+   destination = "172.31.255.10"
+   ip = "169.254.100.1/29"
+   enabled = true
+   mtu = 1476
+ }
+`
+	const node = `node_id = "00000000-0000-4000-8000-000000000002"`
+	for _, tc := range []struct{ name, owner, tunnels, message string }{
+		{"cluster", `cluster_fqdn = "gateway.example.com"`, tunnel, "GRE tunnels must be configured on member nodes"},
+		{"duplicate", node, tunnel + tunnel, "tunnel names must be unique"},
+		{"overlap", node, strings.Replace(tunnel, "172.31.255.10", "169.254.100.6", 1), "destination must be outside"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := provider.New("test")()
+			p.ConfigureContextFunc = func(context.Context, *schema.ResourceData) (any, diag.Diagnostics) {
+				return &tg.Client{APIHost: "localhost:1"}, nil
+			}
+			resource.Test(t, resource.TestCase{Providers: map[string]*schema.Provider{"tg": p}, Steps: []resource.TestStep{{
+				Config:   fmt.Sprintf("resource \"tg_network_config\" \"invalid\" {\n%s\n%s\n}", tc.owner, tc.tunnels),
+				PlanOnly: true, ExpectError: regexp.MustCompile(tc.message),
+			}}})
+		})
+	}
+}

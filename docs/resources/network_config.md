@@ -308,7 +308,7 @@ Required:
 - `enabled` (Boolean) Enable the tunnel
 - `mtu` (Number) MTU
 - `name` (String) Tunnel name
-- `type` (String) Tunnel type (ipsec, vnet, wireguard or gre). GRE requires an IPv4 destination and local IPv4 CIDR.
+- `type` (String) Tunnel type (ipsec, vnet, wireguard or gre). Configure GRE on each member node. Its IPv4 destination must be outside the local tunnel CIDR. Tunnel names must be unique per device.
 
 Optional:
 

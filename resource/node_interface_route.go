@@ -71,6 +71,8 @@ func NodeInterfaceRoute() *schema.Resource {
 
 func (r *nodeInterfaceRoute) Create(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	tgc.Lock.Lock()
+	defer tgc.Lock.Unlock()
 	endpoint, isCluster := ifaceEndpoint(d)
 
 	nc, err := getNetworkConfig(ctx, tgc, endpoint, isCluster)
@@ -164,6 +166,8 @@ func (r *nodeInterfaceRoute) Update(ctx context.Context, d *schema.ResourceData,
 
 func (r *nodeInterfaceRoute) Delete(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	tgc.Lock.Lock()
+	defer tgc.Lock.Unlock()
 	endpoint, isCluster := ifaceEndpoint(d)
 	nic := d.Get("nic").(string)    //nolint: errcheck // ForceNew string field
 	dest := d.Get("route").(string) //nolint: errcheck // ForceNew string field

@@ -195,12 +195,16 @@ func (k bgpKind) read(ctx context.Context, d *schema.ResourceData, meta any) dia
 		return diag.FromErr(err)
 	}
 	id, fields := k.lookup(b, d)
+	d.SetId(id)
+	return diag.FromErr(setBGPFields(d, fields))
+}
+
+func setBGPFields(d *schema.ResourceData, fields map[string]any) error {
 	for key, val := range fields {
 		if err := d.Set(key, val); err != nil {
-			return diag.FromErr(err)
+			return err
 		}
 	}
-	d.SetId(id)
 	return nil
 }
 
@@ -237,7 +241,23 @@ func (k bgpKind) save(ctx context.Context, d *schema.ResourceData, meta any) dia
 		}
 		return diag.FromErr(err)
 	}
-	return k.read(ctx, d, meta)
+	// A stale snapshot immediately after a write must not clear a known ID.
+	// Only retry reads. An ordinary refresh can still detect remote deletion.
+	err := retry.RetryContext(ctx, 5*time.Second, func() *retry.RetryError {
+		b, err := readBGP(ctx, c, d)
+		if err != nil {
+			return retry.NonRetryableError(err)
+		}
+		id, fields := k.lookup(b, d)
+		if id == "" {
+			return retry.RetryableError(fmt.Errorf("BGP object %s is missing from post-write readback", d.Id()))
+		}
+		if err := setBGPFields(d, fields); err != nil {
+			return retry.NonRetryableError(err)
+		}
+		return nil
+	})
+	return diag.FromErr(err)
 }
 
 func (k bgpKind) childNames(b *tg.BGPConfig, d *schema.ResourceData) map[string]string {
