@@ -162,23 +162,6 @@ func (c *ConnectorsConfig) UnmarshalJSON(data []byte) error {
 	return nil
 }
 
-type ZTNAConfig struct {
-	NodeID      string `tf:"node_id" json:"-"`
-	ClusterFQDN string `tf:"cluster_fqdn" json:"-"`
-
-	Enabled bool   `tf:"enabled" json:"enabled"`
-	Host    string `tf:"host" json:"host"`
-	Port    int    `tf:"port" json:"port"`
-	Cert    string `tf:"cert" json:"cert"`
-
-	WireguardEndpoint string `tf:"wg_endpoint" json:"wireguardEndpoint"`
-	WireguardPort     int    `tf:"wg_port" json:"wireguardPort"`
-	WireguardEnabled  bool   `tf:"wg_enabled" json:"wireguardEnabled"`
-
-	WireguardPrivateKey string `tf:"wg_key" json:"-"`
-	WireguardPublicKey  string `tf:"wg_public_key" json:"-"`
-}
-
 type ClusterConfig struct {
 	NodeID string `tf:"node_id" json:"-"`
 
@@ -349,7 +332,6 @@ type Node struct {
 	Config  struct {
 		Gateway    GatewayConfig    `json:"gateway"`
 		SNMP       SNMPConfig       `json:"snmp"`
-		ZTNA       ZTNAConfig       `json:"apigw"`
 		Cluster    ClusterConfig    `json:"cluster"`
 		Network    NetworkConfig    `json:"network"`
 		Services   ServicesConfig   `json:"services"`
