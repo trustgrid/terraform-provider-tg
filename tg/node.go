@@ -221,6 +221,19 @@ type NetworkTunnel struct {
 	Description   string `json:"description,omitempty"`
 }
 
+// GRE does not use the IPsec and VNet defaults networkId and pfs.
+func (t NetworkTunnel) MarshalJSON() ([]byte, error) {
+	type tunnel NetworkTunnel
+	if t.Type != "gre" {
+		return json.Marshal(tunnel(t))
+	}
+	return json.Marshal(struct {
+		tunnel
+		NetworkID int `json:"networkId,omitempty"`
+		PFS       int `json:"pfs,omitempty"`
+	}{tunnel: tunnel(t)})
+}
+
 type NetworkRoute struct {
 	Route       string `json:"route"`
 	Description string `json:"description,omitempty"`

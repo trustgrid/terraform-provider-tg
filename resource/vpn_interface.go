@@ -56,8 +56,9 @@ func VPNInterface() *schema.Resource {
 	r := vpnInterface{}
 
 	return &schema.Resource{
-		Description: "Manage a VPN interface for a node or a cluster.",
+		Description: "Manage a VPN interface for a node or a cluster. Import with node/UUID/NETWORK/INTERFACE or cluster/FQDN/NETWORK/INTERFACE.",
 
+		Importer:      &schema.ResourceImporter{StateContext: importVPN},
 		ReadContext:   r.Read,
 		UpdateContext: r.Update,
 		DeleteContext: r.Delete,
@@ -244,7 +245,7 @@ func (vn *vpnInterface) Create(ctx context.Context, d *schema.ResourceData, meta
 
 	d.SetId(tf.InterfaceName)
 
-	return nil
+	return vn.Read(ctx, d, meta)
 }
 
 func (vn *vpnInterface) Update(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {

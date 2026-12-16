@@ -116,6 +116,8 @@ func NodeInterface() *schema.Resource {
 
 func (n *nodeInterface) Create(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	tgc.Lock.Lock()
+	defer tgc.Lock.Unlock()
 	endpoint, isCluster := ifaceEndpoint(d)
 
 	nc, err := getNetworkConfig(ctx, tgc, endpoint, isCluster)
@@ -130,6 +132,11 @@ func (n *nodeInterface) Create(ctx context.Context, d *schema.ResourceData, meta
 	replaced := false
 	for i, existing := range nc.Interfaces {
 		if existing.NIC == nic {
+			// These children are managed independently of the interface settings.
+			iface.Routes = existing.Routes
+			iface.CloudRoutes = existing.CloudRoutes
+			iface.ClusterRouteTables = existing.ClusterRouteTables
+			iface.SubInterfaces = existing.SubInterfaces
 			nc.Interfaces[i] = iface
 			replaced = true
 			break
@@ -179,6 +186,8 @@ func (n *nodeInterface) Update(ctx context.Context, d *schema.ResourceData, meta
 
 func (n *nodeInterface) Delete(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	tgc.Lock.Lock()
+	defer tgc.Lock.Unlock()
 	endpoint, isCluster := ifaceEndpoint(d)
 	nic := d.Get("nic").(string) //nolint: errcheck // ForceNew string field
 

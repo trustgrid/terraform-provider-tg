@@ -1,0 +1,34 @@
+deployment = {
+  region                  = "us-east-1"
+  account_id              = "000000000000"
+  transit_gateway_id      = "tgw-00000000000000001"
+  transport_attachment_id = "tgw-attach-00000000000000002"
+  app_route_table_id      = "tgw-rtb-00000000000000003"
+  lan_route_table_id      = "rtb-00000000000000004"
+  tgw_cidr                = "172.31.255.0/24"
+  app_attachments = {
+    staging = "tgw-attach-00000000000000005"
+  }
+  api_host      = "api.example.com"
+  org_id        = "00000000-0000-4000-8000-000000000001"
+  cluster_fqdn  = "gateway.example.com"
+  vpn_name      = "example-vpn"
+  customer_cidr = "10.2.0.0/16"
+  application_cidrs = ["10.30.0.0/16"]
+  appliance_asn = 65010
+  aws_asn       = 64512
+  members = {
+    a = {
+      node_id   = "00000000-0000-4000-8000-000000000002"
+      lan_ip    = "10.20.1.10"
+      aws_outer = "172.31.255.10"
+      inside    = "169.254.100.0/29"
+    }
+    b = {
+      node_id   = "00000000-0000-4000-8000-000000000003"
+      lan_ip    = "10.20.2.10"
+      aws_outer = "172.31.255.11"
+      inside    = "169.254.100.8/29"
+    }
+  }
+}
