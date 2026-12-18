@@ -37,7 +37,7 @@ resource "tg_virtual_network_attachment" "tftest1" {
 ### Optional
 
 - `cluster_fqdn` (String) Cluster FQDN
-- `ip` (String) Management IP
+- `ip` (String) Management IP of a node on the virtual network. Not used for a cluster. Leave it unset on an agent whose virtual network has an IP pool (`tg_virtual_network_ip_pool`): the API assigns the next free pool address, which is exported here. When unset, the node's current address is kept and sent again on every update, so removing `ip` from the configuration does not clear it. Two limits come from the API. After any update the attachment is no longer flagged as pool-assigned (the address and its pool reservation are kept, and are still released on destroy). And changing a pool-assigned `ip` in place does not release the old address: replace the attachment for that.
 - `node_id` (String) Node ID
 - `validation_cidr` (String) Validation CIDR
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
@@ -39,6 +40,10 @@ type HCLVPNInterface struct {
 	OutDefaultRoute bool                        `tf:"out_default_route"`
 	InsideNATs      []HCLVPNInterfaceInsideNAT  `tf:"inside_nat"`
 	OutsideNATs     []HCLVPNInterfaceOutsideNAT `tf:"outside_nat"`
+	// Forwarding is the value in state (what the API reports). What a create
+	// or update sends comes from the raw config instead (configuredBool), so
+	// an unset attribute is not sent as false.
+	Forwarding bool `tf:"forwarding"`
 }
 
 func (h *HCLVPNInterface) url() string {
@@ -106,6 +111,16 @@ func VPNInterface() *schema.Resource {
 				Description: "Description",
 				Type:        schema.TypeString,
 				Optional:    true,
+			},
+			"forwarding": {
+				Description: "Forward traffic between the virtual network and the networks behind this interface. " +
+					"An agent applies the NATs on its `trustgrid0` interface only when this is `true` (portal: Agents > VPN > Address Translation > Enable forwarding). " +
+					"Only for a node: the cluster interface API has no such setting. " +
+					"It is sent only when set. Left unset, Terraform keeps whatever the API reports and plans no change for it, so removing the attribute does not turn forwarding off: set `false` for that.",
+				Type:          schema.TypeBool,
+				Optional:      true,
+				Computed:      true,
+				ConflictsWith: []string{"cluster_fqdn"},
 			},
 			"inside_nat": {
 				Type:        schema.TypeList,
@@ -200,9 +215,34 @@ func (h *HCLVPNInterface) toTGVPNInterface() tg.VPNInterface {
 	return iface
 }
 
+// configuredBool returns a top-level bool attribute only when the
+// configuration sets it. ResourceData.Get cannot tell an unset bool from
+// false, and for a computed attribute it returns the value in state.
+func configuredBool(d *schema.ResourceData, key string) *bool {
+	raw := d.GetRawConfig()
+	if raw.IsNull() || !raw.IsKnown() || !raw.Type().IsObjectType() || !raw.Type().HasAttribute(key) {
+		return nil
+	}
+
+	v := raw.GetAttr(key)
+	if v.IsNull() || !v.IsKnown() || v.Type() != cty.Bool {
+		return nil
+	}
+
+	b := v.True()
+	return &b
+}
+
+// setForwarding records what the API now holds. Create and update replace the
+// whole interface, so that is what was sent, or off when nothing was.
+func setForwarding(d *schema.ResourceData, sent *bool) error {
+	return d.Set("forwarding", sent != nil && *sent)
+}
+
 func (h *HCLVPNInterface) updateFromTGVPNInterface(vpn tg.VPNInterface) {
 	h.InterfaceName = vpn.InterfaceName
 	h.Description = vpn.Description
+	h.Forwarding = vpn.Forwarding != nil && *vpn.Forwarding
 	h.InDefaultRoute = vpn.InDefaultRoute
 	h.OutDefaultRoute = vpn.OutDefaultRoute
 	h.InsideNATs = make([]HCLVPNInterfaceInsideNAT, 0)
@@ -237,12 +277,17 @@ func (vn *vpnInterface) Create(ctx context.Context, d *schema.ResourceData, meta
 	}
 
 	vpn := tf.toTGVPNInterface()
+	vpn.Forwarding = configuredBool(d, "forwarding")
 
 	if _, err := tgc.Post(ctx, tf.url(), &vpn); err != nil {
 		return diag.FromErr(err)
 	}
 
 	d.SetId(tf.InterfaceName)
+
+	if err := setForwarding(d, vpn.Forwarding); err != nil {
+		return diag.FromErr(err)
+	}
 
 	return nil
 }
@@ -256,8 +301,19 @@ func (vn *vpnInterface) Update(ctx context.Context, d *schema.ResourceData, meta
 	}
 
 	vpn := tf.toTGVPNInterface()
+	vpn.Forwarding = configuredBool(d, "forwarding")
+	if vpn.Forwarding == nil && tf.Forwarding {
+		// Not set in the config, but on in state. The PUT replaces the whole
+		// interface, so leaving it out would turn forwarding off.
+		on := true
+		vpn.Forwarding = &on
+	}
 
 	if _, err := tgc.Put(ctx, tf.resourceURL(), &vpn); err != nil {
+		return diag.FromErr(err)
+	}
+
+	if err := setForwarding(d, vpn.Forwarding); err != nil {
 		return diag.FromErr(err)
 	}
 

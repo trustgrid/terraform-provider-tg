@@ -1,10 +1,14 @@
 package resource
 
 import (
+	"context"
 	"encoding/json"
+	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 	"github.com/trustgrid/terraform-provider-tg/hcl"
@@ -87,4 +91,206 @@ func TestVPNInterfaceReadProxyARP(t *testing.T) {
 			assert.Equal(t, c.want, h.OutsideNATs[0].ProxyARP)
 		})
 	}
+}
+
+const testIfaceURL = "/v2/node/" + testAgentUID + "/vpn/agents/interface"
+
+// agentInterfaceConfig is an agent's trustgrid0 interface with one inside NAT,
+// plus whatever the test adds.
+func agentInterfaceConfig(extra map[string]any) map[string]any {
+	config := map[string]any{
+		"node_id":        testAgentUID,
+		"network":        "agents",
+		"interface_name": "trustgrid0",
+		"inside_nat": []any{map[string]any{
+			"network_cidr": "10.20.1.0/24",
+			"local_cidr":   "192.168.1.0/24",
+			"description":  nil,
+		}},
+		"outside_nat": []any{},
+	}
+	for k, v := range extra {
+		config[k] = v
+	}
+	return config
+}
+
+func agentInterfaceState(forwarding string) map[string]string {
+	return map[string]string{
+		"id":                        "trustgrid0",
+		"node_id":                   testAgentUID,
+		"network":                   "agents",
+		"interface_name":            "trustgrid0",
+		"forwarding":                forwarding,
+		"inside_nat.#":              "1",
+		"inside_nat.0.network_cidr": "10.20.1.0/24",
+		"inside_nat.0.local_cidr":   "192.168.1.0/24",
+	}
+}
+
+func TestVPNInterfaceSchemaIsValid(t *testing.T) {
+	require.NoError(t, VPNInterface().InternalValidate(nil, true))
+}
+
+// forwarding goes in the interface body, where the portal's agent Address
+// Translation page writes it, and only when the config sets it: an explicit
+// false is sent, an unset attribute is not.
+func TestVPNInterfaceCreateForwarding(t *testing.T) {
+	tests := []struct {
+		name  string
+		extra map[string]any
+		sent  any // nil: the key must be absent
+		state bool
+	}{
+		{name: "unset sends nothing", extra: nil, sent: nil, state: false},
+		{name: "true is sent", extra: map[string]any{"forwarding": true}, sent: true, state: true},
+		{name: "false is sent when set", extra: map[string]any{"forwarding": false}, sent: false, state: false},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tgc, api := newFakeAPI(t, func(_ fakeRequest) (int, any) { return http.StatusOK, map[string]any{} })
+
+			res := VPNInterface()
+			d := resourceDataFor(t, res, "", nil, agentInterfaceConfig(tt.extra))
+
+			diags := res.CreateContext(context.Background(), d, tgc)
+			require.False(t, diags.HasError(), "%v", diags)
+
+			post := api.only(t, http.MethodPost)
+			assert.Equal(t, testIfaceURL, post.Path)
+			assert.Equal(t, "trustgrid0", post.Body["interfaceName"])
+			require.Len(t, post.Body["insideNats"], 1)
+
+			got, present := post.Body["forwarding"]
+			if tt.sent == nil {
+				assert.False(t, present, "forwarding must not be in the body when the config leaves it unset")
+			} else {
+				require.True(t, present, "forwarding missing from the request body")
+				assert.Equal(t, tt.sent, got)
+			}
+			assert.Equal(t, tt.state, d.Get("forwarding"))
+		})
+	}
+}
+
+func TestVPNInterfaceUpdateForwarding(t *testing.T) {
+	tests := []struct {
+		name  string
+		state string
+		extra map[string]any
+		sent  any // nil: the key must be absent
+	}{
+		{name: "on to off sends false", state: "true", extra: map[string]any{"forwarding": false}, sent: false},
+		{name: "off to on sends true", state: "false", extra: map[string]any{"forwarding": true}, sent: true},
+		{name: "unset and off sends nothing", state: "false", extra: nil, sent: nil},
+		// The PUT replaces the interface: leaving out a forwarding that is on
+		// (set in the portal, or before the attribute was removed) turns it off.
+		{name: "unset keeps forwarding that is on", state: "true", extra: nil, sent: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			tgc, api := newFakeAPI(t, func(_ fakeRequest) (int, any) { return http.StatusOK, map[string]any{} })
+
+			res := VPNInterface()
+			config := agentInterfaceConfig(tt.extra)
+			config["description"] = "changed"
+			d := resourceDataFor(t, res, "trustgrid0", agentInterfaceState(tt.state), config)
+
+			diags := res.UpdateContext(context.Background(), d, tgc)
+			require.False(t, diags.HasError(), "%v", diags)
+
+			put := api.only(t, http.MethodPut)
+			assert.Equal(t, testIfaceURL+"/trustgrid0", put.Path)
+
+			got, present := put.Body["forwarding"]
+			if tt.sent == nil {
+				assert.False(t, present, "forwarding must not be in the body")
+				assert.Equal(t, false, d.Get("forwarding"))
+				return
+			}
+			require.True(t, present, "forwarding missing from the request body")
+			assert.Equal(t, tt.sent, got)
+			assert.Equal(t, tt.sent, d.Get("forwarding"))
+		})
+	}
+}
+
+// An existing interface plans empty after the upgrade whether or not the API
+// has forwarding on, as long as the config does not set it.
+func TestVPNInterfaceUnsetForwardingPlansEmpty(t *testing.T) {
+	res := VPNInterface()
+	for _, forwarding := range []string{"", "false", "true"} {
+		t.Run("state "+forwarding, func(t *testing.T) {
+			attrs := agentInterfaceState(forwarding)
+			if forwarding == "" {
+				delete(attrs, "forwarding") // state written before the attribute existed
+			}
+			state := &terraform.InstanceState{ID: "trustgrid0", Attributes: attrs}
+
+			diff, err := res.Diff(context.Background(), state, terraform.NewResourceConfigRaw(map[string]any{
+				"node_id":        testAgentUID,
+				"network":        "agents",
+				"interface_name": "trustgrid0",
+				"inside_nat": []any{map[string]any{
+					"network_cidr": "10.20.1.0/24",
+					"local_cidr":   "192.168.1.0/24",
+				}},
+			}), nil)
+			require.NoError(t, err)
+			assert.True(t, diff == nil || diff.Empty(), "%v", diff)
+		})
+	}
+}
+
+func TestVPNInterfaceReadForwarding(t *testing.T) {
+	on, off := true, false
+	cases := []struct {
+		name string
+		api  *bool
+		want bool
+	}{
+		{"missing reads as off", nil, false},
+		{"false", &off, false},
+		{"true", &on, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			iface := map[string]any{"interfaceName": "trustgrid0", "insideNats": []any{}}
+			if c.api != nil {
+				iface["forwarding"] = *c.api
+			}
+			tgc, api := newFakeAPI(t, func(_ fakeRequest) (int, any) { return http.StatusOK, []any{iface} })
+
+			res := VPNInterface()
+			d := res.Data(&terraform.InstanceState{ID: "trustgrid0", Attributes: agentInterfaceState("")})
+
+			diags := res.ReadContext(context.Background(), d, tgc)
+			require.False(t, diags.HasError(), "%v", diags)
+			assert.Equal(t, testIfaceURL, api.only(t, http.MethodGet).Path)
+			assert.Equal(t, c.want, d.Get("forwarding"))
+		})
+	}
+}
+
+// The cluster interface API does not accept forwarding.
+func TestVPNInterfaceForwardingIsNodeOnly(t *testing.T) {
+	res := VPNInterface()
+	diags := res.Validate(terraform.NewResourceConfigRaw(map[string]any{
+		"cluster_fqdn":   testClusterFQDN,
+		"network":        "agents",
+		"interface_name": "trustgrid0",
+		"forwarding":     true,
+	}))
+	require.True(t, diags.HasError())
+	var all strings.Builder
+	for _, dg := range diags {
+		all.WriteString(dg.Summary + dg.Detail + "\n")
+	}
+	assert.Contains(t, all.String(), "conflicts with cluster_fqdn")
+
+	body, err := json.Marshal((&HCLVPNInterface{ClusterFQDN: testClusterFQDN, InterfaceName: "ens192"}).toTGVPNInterface())
+	require.NoError(t, err)
+	assert.NotContains(t, string(body), "forwarding", "a cluster interface body must not carry forwarding")
 }
