@@ -11,6 +11,5 @@ type Cluster struct {
 		Connectors *ConnectorsConfig `json:"connectors,omitempty"`
 		Services   *ServicesConfig   `json:"services,omitempty"`
 		Network    *NetworkConfig    `json:"network,omitempty"`
-		ZTNA       *ZTNAConfig       `json:"apigw,omitempty"`
 	} `json:"config"`
 }

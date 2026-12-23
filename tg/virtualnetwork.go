@@ -30,6 +30,21 @@ type VNetRouteMonitor struct {
 	MaxLatency *int   `tf:"max_latency,omitempty" json:"maxLatency,omitempty"`
 }
 
+// VNetIPPool is a virtual network IP pool. An agent attached to the network
+// without an explicit IP gets the next free address from a committed pool.
+// The API takes only cidr and description on create and has no update.
+type VNetIPPool struct {
+	UID         string `tf:"uid" json:"uid,omitempty"`
+	NetworkName string `tf:"network" json:"-"`
+
+	CIDR        string `tf:"cidr" json:"cidr"`
+	Description string `tf:"description" json:"description,omitempty"`
+
+	// ChangeType is set by the API while a change to the pool is staged:
+	// "add" until the first commit, "remove"/"absent" once a delete is staged.
+	ChangeType string `json:"changeType,omitempty"`
+}
+
 type VNetPortForward struct {
 	UID         string `tf:"uid" json:"uid"`
 	NetworkName string `tf:"network" json:"-"`

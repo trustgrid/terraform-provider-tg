@@ -2,6 +2,7 @@ package resource
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"strings"
 
@@ -59,9 +60,14 @@ func VPNAttachment() *schema.Resource {
 				ForceNew:    true,
 			},
 			"ip": {
-				Description:  "Management IP",
+				Description: "Management IP of a node on the virtual network. Not used for a cluster. " +
+					"Leave it unset on an agent whose virtual network has an IP pool (`tg_virtual_network_ip_pool`): the API assigns the next free pool address, which is exported here. " +
+					"When unset, the node's current address is kept and sent again on every update, so removing `ip` from the configuration does not clear it. " +
+					"Two limits come from the API. After any update the attachment is no longer flagged as pool-assigned (the address and its pool reservation are kept, and are still released on destroy). " +
+					"And changing a pool-assigned `ip` in place does not release the old address: replace the attachment for that.",
 				Type:         schema.TypeString,
 				Optional:     true,
+				Computed:     true,
 				RequiredWith: []string{"node_id"},
 				ValidateFunc: validation.IsIPv4Address,
 			},
@@ -89,13 +95,37 @@ func (vn *vpnAttachment) Create(ctx context.Context, d *schema.ResourceData, met
 		NetworkName: tf.NetworkName,
 	}
 
-	if _, err := tgc.Post(ctx, tf.URL(), &tgva); err != nil {
+	reply, err := tgc.Post(ctx, tf.URL(), &tgva)
+	if err != nil {
 		return diag.FromErr(err)
 	}
 
 	d.SetId(tf.NetworkName)
 
+	// With no ip in the config, an agent on a network with an IP pool is
+	// assigned one, and the reply carries it. ip is computed, so it has to be
+	// set here either way; a reply that does not decode leaves it empty and
+	// the next refresh reads it.
+	if tgva.IP == "" {
+		created := tg.VPNAttachment{}
+		_ = json.Unmarshal(reply, &created)
+		tgva.IP = created.IP
+	}
+	if err := d.Set("ip", tgva.IP); err != nil {
+		return diag.FromErr(err)
+	}
+
 	return nil
+}
+
+// attachmentUpdateIP returns the address an update has to send. The API's PUT
+// rebuilds the attachment from the request body, so a body with no ip removes
+// the node's address, and a pool-assigned one is then never released. When the
+// config sets no ip this is the address in state: ip is optional and computed,
+// so the planned value then equals the state value.
+func attachmentUpdateIP(d *schema.ResourceData) string {
+	ip, _ := d.Get("ip").(string)
+	return ip
 }
 
 func (vn *vpnAttachment) Update(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
@@ -107,7 +137,7 @@ func (vn *vpnAttachment) Update(ctx context.Context, d *schema.ResourceData, met
 	}
 
 	tgva := tg.VPNAttachment{
-		IP:          tf.IP,
+		IP:          attachmentUpdateIP(d),
 		Route:       tf.ValidationCIDR,
 		NetworkName: tf.NetworkName,
 	}

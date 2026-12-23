@@ -54,8 +54,12 @@ not named exactly `terraform-provider-tg` (e.g. a worktree `terraform-provider-t
 deletes every file under `docs/`. Run it with the name pinned instead:
 
 ```bash
-go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs generate --provider-name terraform-provider-tg
+go run github.com/hashicorp/terraform-plugin-docs/cmd/tfplugindocs@latest generate --provider-name terraform-provider-tg
 ```
+
+The `@latest` is needed: `tfplugindocs` is not in `go.mod`, so `go run` without a version
+fails with `no required module provides package`. It downloads its own `terraform` when
+none is on `PATH`; it does not run `terraform fmt` on the examples, so align those by hand.
 
 ## Project Structure
 
@@ -185,6 +189,12 @@ func TestAccAlarm_HappyPath(t *testing.T) {
     })
 }
 ```
+
+Unit tests for CRUD code live next to the resource (`resource/*_test.go`) and need no
+tenant. `resource/fakeapi_test.go` has the two helpers: `newFakeAPI` serves a handler over
+TLS, records every request and returns a `*tg.Client` pointed at it; `resourceDataFor`
+builds the `ResourceData` of a create or an update with the raw config attached, so
+`d.GetRawConfig()` (used to tell an unset bool from `false`) works as in a real apply.
 
 Use the testify library for its assert functions and require functions.
 
