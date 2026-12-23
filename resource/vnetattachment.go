@@ -187,10 +187,12 @@ func (vn *vpnAttachment) Read(ctx context.Context, d *schema.ResourceData, meta 
 		return diag.FromErr(err)
 	}
 
-	if tf.NodeID != "" {
-		if err := d.Set("ip", vnet.IP); err != nil {
-			return diag.FromErr(err)
-		}
+	// Match Create's computed state on import. Clusters have no management IP.
+	if tf.ClusterFQDN != "" {
+		vnet.IP = ""
+	}
+	if err := d.Set("ip", vnet.IP); err != nil {
+		return diag.FromErr(err)
 	}
 	return diag.FromErr(d.Set("validation_cidr", vnet.Route))
 }
