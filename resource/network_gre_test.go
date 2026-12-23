@@ -2,6 +2,7 @@ package resource
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -9,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/terraform"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 
@@ -42,6 +44,51 @@ func TestNetworkGRE(t *testing.T) {
 	var state hcl.NetworkConfig
 	state.UpdateFromTG(remote)
 	assert.Equal(t, config.Tunnels, state.Tunnels)
+}
+
+func TestNetworkGREPlanDestination(t *testing.T) {
+	// Terraform SDK v2's hcl2shim.UnknownVariableValue for a computed address.
+	const unknown = "74D93920-ED26-11E3-AC10-0800200C9A66"
+	for _, dest := range []string{unknown, "172.31.255.10", "169.254.100.2"} {
+		config := terraform.NewResourceConfigRaw(map[string]any{
+			"node_id": testAgentUID, "managed_gre": "gre-tgw",
+			"tunnel": []any{map[string]any{
+				"name": "gre-tgw", "enabled": true, "type": "gre", "ip": "169.254.100.1/29", "destination": dest, "mtu": 1476,
+			}},
+		})
+		_, err := NetworkConfig().Diff(t.Context(), nil, config, nil)
+		if dest == "169.254.100.2" {
+			require.ErrorContains(t, err, "outside")
+		} else {
+			require.NoError(t, err, "destination %s", dest)
+		}
+	}
+}
+
+func TestNetworkConfigRedactsTunnelSecrets(t *testing.T) {
+	const secret = "test-secret-never-log"
+	for _, parent := range []string{"node/" + testAgentUID, "cluster/" + testClusterFQDN} {
+		t.Run(parent, func(t *testing.T) {
+			client, api := newFakeAPI(t, func(_ fakeRequest) (int, any) {
+				return http.StatusBadRequest, map[string]string{"error": secret}
+			})
+			res := NetworkConfig()
+			d := schema.TestResourceDataRaw(t, res.Schema, nil)
+			d.SetId(parent)
+			_, err := res.Importer.StateContext(t.Context(), d, nil)
+			require.NoError(t, err)
+			read := res.ReadContext(t.Context(), d, client)
+			require.True(t, read.HasError())
+			assert.NotContains(t, fmt.Sprint(read), secret)
+			require.NoError(t, d.Set("tunnel", []any{map[string]any{
+				"name": "private", "type": "ipsec", "mtu": 1400, "psk": secret,
+			}}))
+			write := res.UpdateContext(t.Context(), d, client)
+			require.True(t, write.HasError())
+			assert.NotContains(t, fmt.Sprint(write), secret)
+			assert.Contains(t, fmt.Sprint(api.only(t, http.MethodPut).Body), secret)
+		})
+	}
 }
 
 func TestNetworkImports(t *testing.T) {

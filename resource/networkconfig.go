@@ -26,12 +26,28 @@ func validateNetworkConfigDiff(_ context.Context, d *schema.ResourceDiff, _ any)
 
 	_, isCluster := d.GetOk("cluster_fqdn")
 
-	if d.NewValueKnown("tunnel") && d.NewValueKnown("managed_gre") {
+	if d.NewValueKnown("managed_gre") && networkTunnelsKnown(d, len(tf.Tunnels)) {
 		if err := validateNetworkTunnels(tf.Tunnels, fmt.Sprint(d.Get("managed_gre")), isCluster); err != nil {
 			return err
 		}
 	}
 	return validateNetworkConfigInterfaces(tf.Interfaces, isCluster)
+}
+
+// A known list length does not mean Terraform has resolved each endpoint.
+// Both write paths validate the resolved tunnel again before sending it.
+func networkTunnelsKnown(d *schema.ResourceDiff, count int) bool {
+	if !d.NewValueKnown("tunnel") {
+		return false
+	}
+	for i := range count {
+		for _, key := range []string{"name", "type", "ip", "destination", "mtu"} {
+			if !d.NewValueKnown(fmt.Sprintf("tunnel.%d.%s", i, key)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validateNetworkConfigInterfaces(interfaces []hcl.NetworkInterface, isCluster bool) error {
@@ -711,16 +727,13 @@ func (nr *network) Create(ctx context.Context, d *schema.ResourceData, meta any)
 
 	id, isCluster := nr.endpoint(d)
 
+	parent := "node"
 	if isCluster {
-		_, err = tgc.Put(ctx, fmt.Sprintf("/cluster/%s/config/network", id), &nc)
-		if err != nil {
-			return diag.FromErr(err)
-		}
-	} else {
-		_, err = tgc.Put(ctx, fmt.Sprintf("/node/%s/config/network", id), &nc)
-		if err != nil {
-			return diag.FromErr(err)
-		}
+		parent = "cluster"
+	}
+	// Client errors can contain the full network document, including tunnel keys.
+	if _, err = tgc.Put(ctx, fmt.Sprintf("/%s/%s/config/network", parent, id), &nc); err != nil {
+		return diag.Errorf("cannot save network configuration for %s %s", parent, id)
 	}
 
 	d.SetId(id)
@@ -750,7 +763,7 @@ func (nr *network) Read(ctx context.Context, d *schema.ResourceData, meta any) d
 			d.SetId("")
 			return nil
 		case err != nil:
-			return diag.FromErr(fmt.Errorf("cannot lookup cluster id=%s isCluster=%t %w", id, isCluster, err))
+			return diag.Errorf("cannot read network configuration for cluster %s", id)
 		}
 
 		if n.Config.Network != nil {
@@ -767,7 +780,7 @@ func (nr *network) Read(ctx context.Context, d *schema.ResourceData, meta any) d
 			d.SetId("")
 			return nil
 		case err != nil:
-			return diag.FromErr(err)
+			return diag.Errorf("cannot read network configuration for node %s", id)
 		}
 
 		tf.UpdateFromTG(n.Config.Network)
