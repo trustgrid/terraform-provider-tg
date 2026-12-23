@@ -111,6 +111,8 @@ func NodeInterfaceVLAN() *schema.Resource {
 
 func (n *nodeInterfaceVLAN) Create(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	tgc.Lock.Lock()
+	defer tgc.Lock.Unlock()
 	endpoint, isCluster := ifaceEndpoint(d)
 
 	nc, err := getNetworkConfig(ctx, tgc, endpoint, isCluster)
@@ -195,6 +197,8 @@ func (n *nodeInterfaceVLAN) Update(ctx context.Context, d *schema.ResourceData, 
 
 func (n *nodeInterfaceVLAN) Delete(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	tgc.Lock.Lock()
+	defer tgc.Lock.Unlock()
 	endpoint, isCluster := ifaceEndpoint(d)
 	nic := d.Get("nic").(string)     //nolint: errcheck // ForceNew string field
 	vlanID := d.Get("vlan_id").(int) //nolint: errcheck // ForceNew int field

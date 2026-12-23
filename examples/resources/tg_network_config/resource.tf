@@ -172,3 +172,18 @@ variable "wireguard_preshared_key" {
   sensitive   = true
   default     = null
 }
+
+# Manage a single GRE tunnel on a different, existing node.
+resource "tg_network_config" "connect" {
+  node_id     = "00000000-0000-4000-8000-000000000002"
+  managed_gre = "gre-tgw"
+
+  tunnel {
+    name        = "gre-tgw"
+    type        = "gre"
+    destination = "172.31.255.10"
+    ip          = "169.254.100.1/29"
+    enabled     = true
+    mtu         = 1476
+  }
+}

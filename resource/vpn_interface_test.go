@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
@@ -93,6 +94,29 @@ func TestVPNInterfaceReadProxyARP(t *testing.T) {
 	}
 }
 
+func TestVPNInterfaceClusterGRE(t *testing.T) {
+	raw := map[string]any{
+		"cluster_fqdn":   "gateway.example.com",
+		"network":        "transit",
+		"interface_name": "tgwc1",
+		"inside_nat":     []any{map[string]any{"local_cidr": "10.0.0.0/24", "network_cidr": "172.16.0.0/24"}},
+		"outside_nat":    []any{map[string]any{"local_cidr": "10.1.0.0/24", "network_cidr": "172.17.0.0/24", "proxy_arp": false}},
+	}
+	d := schema.TestResourceDataRaw(t, VPNInterface().Schema, raw)
+	config, err := hcl.DecodeResourceData[HCLVPNInterface](d)
+	require.NoError(t, err)
+	assert.Equal(t, "/v2/cluster/gateway.example.com/vpn/transit/interface", config.url())
+	assert.Equal(t, "/v2/cluster/gateway.example.com/vpn/transit/interface/tgwc1", config.resourceURL())
+
+	body, err := json.Marshal(config.toTGVPNInterface())
+	require.NoError(t, err)
+	assert.JSONEq(t, `{
+"interfaceName":"tgwc1","inDefaultRoute":false,"outDefaultRoute":false,
+"insideNats":[{"localCidr":"10.0.0.0/24","networkCidr":"172.16.0.0/24"}],
+"outsideNats":[{"localCidr":"10.1.0.0/24","networkCidr":"172.17.0.0/24","proxyArp":false}]
+}`, string(body))
+}
+
 const testIfaceURL = "/v2/node/" + testAgentUID + "/vpn/agents/interface"
 
 // agentInterfaceConfig is an agent's trustgrid0 interface with one inside NAT,
@@ -142,14 +166,29 @@ func TestVPNInterfaceCreateForwarding(t *testing.T) {
 		sent  any // nil: the key must be absent
 		state bool
 	}{
-		{name: "unset sends nothing", extra: nil, sent: nil, state: false},
+		{name: "unset sends nothing and reads server default", extra: nil, sent: nil, state: true},
 		{name: "true is sent", extra: map[string]any{"forwarding": true}, sent: true, state: true},
 		{name: "false is sent when set", extra: map[string]any{"forwarding": false}, sent: false, state: false},
 	}
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			tgc, api := newFakeAPI(t, func(_ fakeRequest) (int, any) { return http.StatusOK, map[string]any{} })
+			var reads atomic.Int32
+			tgc, api := newFakeAPI(t, func(r fakeRequest) (int, any) {
+				if r.Method == http.MethodGet {
+					if reads.Add(1) == 1 {
+						return http.StatusOK, []any{}
+					}
+					return http.StatusOK, []any{map[string]any{
+						"interfaceName": "trustgrid0",
+						"forwarding":    tt.state,
+						"insideNats": []any{map[string]any{
+							"networkCidr": "10.20.1.0/24", "localCidr": "192.168.1.0/24", "description": "from API",
+						}},
+					}}
+				}
+				return http.StatusOK, map[string]any{}
+			})
 
 			res := VPNInterface()
 			d := resourceDataFor(t, res, "", nil, agentInterfaceConfig(tt.extra))
@@ -158,6 +197,11 @@ func TestVPNInterfaceCreateForwarding(t *testing.T) {
 			require.False(t, diags.HasError(), "%v", diags)
 
 			post := api.only(t, http.MethodPost)
+			gets := api.all(http.MethodGet)
+			require.Len(t, gets, 2)
+			assert.Equal(t, testIfaceURL, gets[1].Path)
+			assert.Equal(t, "trustgrid0", d.Id())
+			assert.Equal(t, "from API", d.Get("inside_nat.0.description"))
 			assert.Equal(t, testIfaceURL, post.Path)
 			assert.Equal(t, "trustgrid0", post.Body["interfaceName"])
 			require.Len(t, post.Body["insideNats"], 1)
@@ -170,6 +214,19 @@ func TestVPNInterfaceCreateForwarding(t *testing.T) {
 				assert.Equal(t, tt.sent, got)
 			}
 			assert.Equal(t, tt.state, d.Get("forwarding"))
+		})
+	}
+}
+
+func TestVPNInterfaceReadMissing(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			client, api := newFakeAPI(t, func(_ fakeRequest) (int, any) { return status, []any{} })
+			res := VPNInterface()
+			d := res.Data(&terraform.InstanceState{ID: "trustgrid0", Attributes: agentInterfaceState("")})
+			require.Empty(t, res.ReadContext(t.Context(), d, client))
+			assert.Empty(t, d.Id())
+			assert.Equal(t, testIfaceURL, api.only(t, http.MethodGet).Path)
 		})
 	}
 }

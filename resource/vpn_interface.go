@@ -2,10 +2,13 @@ package resource
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"time"
 
 	"github.com/hashicorp/go-cty/cty"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/diag"
+	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/retry"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/schema"
 	"github.com/hashicorp/terraform-plugin-sdk/v2/helper/validation"
 	"github.com/trustgrid/terraform-provider-tg/hcl"
@@ -61,8 +64,9 @@ func VPNInterface() *schema.Resource {
 	r := vpnInterface{}
 
 	return &schema.Resource{
-		Description: "Manage a VPN interface for a node or a cluster.",
+		Description: "Manage a VPN interface for a node or a cluster. Import with node/UUID/NETWORK/INTERFACE or cluster/FQDN/NETWORK/INTERFACE.",
 
+		Importer:      &schema.ResourceImporter{StateContext: importVPN},
 		ReadContext:   r.Read,
 		UpdateContext: r.Update,
 		DeleteContext: r.Delete,
@@ -233,8 +237,7 @@ func configuredBool(d *schema.ResourceData, key string) *bool {
 	return &b
 }
 
-// setForwarding records what the API now holds. Create and update replace the
-// whole interface, so that is what was sent, or off when nothing was.
+// setForwarding records the value sent on a full interface update.
 func setForwarding(d *schema.ResourceData, sent *bool) error {
 	return d.Set("forwarding", sent != nil && *sent)
 }
@@ -285,11 +288,18 @@ func (vn *vpnInterface) Create(ctx context.Context, d *schema.ResourceData, meta
 
 	d.SetId(tf.InterfaceName)
 
-	if err := setForwarding(d, vpn.Forwarding); err != nil {
-		return diag.FromErr(err)
-	}
-
-	return nil
+	// A stale list after POST must not clear the ID or trigger another POST.
+	err = retry.RetryContext(ctx, 5*time.Second, func() *retry.RetryError {
+		found, err := tf.refresh(ctx, d, tgc)
+		if err != nil {
+			return retry.NonRetryableError(err)
+		}
+		if !found {
+			return retry.RetryableError(fmt.Errorf("created VPN interface %q is missing from readback", d.Id()))
+		}
+		return nil
+	})
+	return diag.FromErr(err)
 }
 
 func (vn *vpnInterface) Update(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
@@ -343,27 +353,29 @@ func (vn *vpnInterface) Read(ctx context.Context, d *schema.ResourceData, meta a
 		return diag.FromErr(err)
 	}
 
-	ifaces := make([]tg.VPNInterface, 0)
-	if err := tgc.Get(ctx, tf.url(), &ifaces); err != nil {
+	found, err := tf.refresh(ctx, d, tgc)
+	if err != nil {
 		return diag.FromErr(err)
-	}
-
-	found := false
-	for _, iface := range ifaces {
-		if iface.InterfaceName == tf.InterfaceName {
-			found = true
-			tf.updateFromTGVPNInterface(iface)
-			break
-		}
 	}
 	if !found {
 		d.SetId("")
-		return nil
 	}
-
-	if err := hcl.EncodeResourceData(tf, d); err != nil {
-		return diag.FromErr(err)
-	}
-
 	return nil
+}
+
+func (tf HCLVPNInterface) refresh(ctx context.Context, d *schema.ResourceData, tgc *tg.Client) (bool, error) {
+	var ifaces []tg.VPNInterface
+	if err := tgc.Get(ctx, tf.url(), &ifaces); err != nil {
+		if errors.As(err, new(*tg.NotFoundError)) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, iface := range ifaces {
+		if iface.InterfaceName == tf.InterfaceName {
+			tf.updateFromTGVPNInterface(iface)
+			return true, hcl.EncodeResourceData(tf, d)
+		}
+	}
+	return false, nil
 }

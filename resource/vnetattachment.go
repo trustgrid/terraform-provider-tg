@@ -28,8 +28,9 @@ func VPNAttachment() *schema.Resource {
 	r := vpnAttachment{}
 
 	return &schema.Resource{
-		Description: "Manage a VPN attachment for a node or cluster.",
+		Description: "Manage a VPN attachment for a node or cluster. Import with node/UUID/NETWORK or cluster/FQDN/NETWORK.",
 
+		Importer:      &schema.ResourceImporter{StateContext: importVPN},
 		ReadContext:   r.Read,
 		UpdateContext: r.Update,
 		DeleteContext: r.Delete,
@@ -186,12 +187,12 @@ func (vn *vpnAttachment) Read(ctx context.Context, d *schema.ResourceData, meta 
 		return diag.FromErr(err)
 	}
 
-	tf.IP = vnet.IP
-	tf.ValidationCIDR = vnet.Route
-
-	if err := hcl.EncodeResourceData(tf, d); err != nil {
+	// Match Create's computed state on import. Clusters have no management IP.
+	if tf.ClusterFQDN != "" {
+		vnet.IP = ""
+	}
+	if err := d.Set("ip", vnet.IP); err != nil {
 		return diag.FromErr(err)
 	}
-
-	return nil
+	return diag.FromErr(d.Set("validation_cidr", vnet.Route))
 }

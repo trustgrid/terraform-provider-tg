@@ -49,5 +49,7 @@ signs:
       - "--detach-sign"
       - "${artifact}"
 release:
+  prerelease: auto
+  make_latest: '{{ if .Prerelease }}false{{ else }}true{{ end }}'
   # If you want to manually examine the release before its live, uncomment this line:
   # draft: true

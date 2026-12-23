@@ -16,6 +16,9 @@ import (
 type network struct{}
 
 func validateNetworkConfigDiff(_ context.Context, d *schema.ResourceDiff, _ any) error {
+	if old, next := d.GetChange("managed_gre"); old != "" && next == "" && d.Id() != "" {
+		return errors.New("cannot remove managed_gre in place: import the complete network into a matching full configuration to change ownership")
+	}
 	tf, err := hcl.DecodeResourceDiff[hcl.NetworkConfig](d)
 	if err != nil {
 		return err
@@ -23,7 +26,28 @@ func validateNetworkConfigDiff(_ context.Context, d *schema.ResourceDiff, _ any)
 
 	_, isCluster := d.GetOk("cluster_fqdn")
 
+	if d.NewValueKnown("managed_gre") && networkTunnelsKnown(d, len(tf.Tunnels)) {
+		if err := validateNetworkTunnels(tf.Tunnels, fmt.Sprint(d.Get("managed_gre")), isCluster); err != nil {
+			return err
+		}
+	}
 	return validateNetworkConfigInterfaces(tf.Interfaces, isCluster)
+}
+
+// A known list length does not mean Terraform has resolved each endpoint.
+// Both write paths validate the resolved tunnel again before sending it.
+func networkTunnelsKnown(d *schema.ResourceDiff, count int) bool {
+	if !d.NewValueKnown("tunnel") {
+		return false
+	}
+	for i := range count {
+		for _, key := range []string{"name", "type", "ip", "destination", "mtu"} {
+			if !d.NewValueKnown(fmt.Sprintf("tunnel.%d.%s", i, key)) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 func validateNetworkConfigInterfaces(interfaces []hcl.NetworkInterface, isCluster bool) error {
@@ -51,7 +75,8 @@ func NetworkConfig() *schema.Resource {
 	n := network{}
 
 	return &schema.Resource{
-		Description: "Network Config",
+		Description: "Manage the complete network configuration or use managed_gre for one node tunnel. Import with node/UUID, cluster/FQDN or node/UUID/gre/NAME. Destroy releases ownership and leaves the network in place.",
+		Importer:    &schema.ResourceImporter{StateContext: importNetworkConfig},
 
 		CreateContext: n.Create,
 		ReadContext:   n.Read,
@@ -75,6 +100,14 @@ func NetworkConfig() *schema.Resource {
 				Optional:     true,
 				ForceNew:     true,
 				ExactlyOneOf: []string{"node_id", "cluster_fqdn"},
+			},
+			"managed_gre": {
+				Type:          schema.TypeString,
+				Optional:      true,
+				ForceNew:      true,
+				ConflictsWith: []string{"cluster_fqdn", "interface", "vrf", "dark_mode", "forwarding"},
+				ValidateFunc:  validation.StringIsNotWhiteSpace,
+				Description:   "Manage only the named GRE tunnel on this node. Supply one matching tunnel block. Other network settings are preserved. Use a single network configuration owner per node.",
 			},
 			"dark_mode": {
 				Description: "Dark mode",
@@ -575,8 +608,8 @@ func NetworkConfig() *schema.Resource {
 						"type": {
 							Type:         schema.TypeString,
 							Required:     true,
-							Description:  "Tunnel type",
-							ValidateFunc: validation.StringInSlice([]string{"ipsec", "vnet", "wireguard"}, false),
+							Description:  "Tunnel type (ipsec, vnet, wireguard or gre). Configure GRE on each member node. Its IPv4 destination must be outside the local tunnel CIDR. Tunnel names must be unique per device.",
+							ValidateFunc: validation.StringInSlice([]string{"ipsec", "vnet", "wireguard", "gre"}, false),
 						},
 						"mtu": {
 							Type:        schema.TypeInt,
@@ -655,6 +688,10 @@ func (nr *network) decodeTFConfig(_ context.Context, d *schema.ResourceData) (tg
 		return tg.NetworkConfig{}, err
 	}
 
+	_, isCluster := nr.endpoint(d)
+	if err := validateNetworkTunnels(tf.Tunnels, "", isCluster); err != nil {
+		return tg.NetworkConfig{}, err
+	}
 	return tf.ToTG(), nil
 }
 
@@ -678,6 +715,11 @@ func (nr *network) endpoint(d *schema.ResourceData) (string, bool) {
 
 func (nr *network) Create(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	if _, ok := d.GetOk("managed_gre"); ok {
+		return managedGRE(ctx, d, tgc, true)
+	}
+	tgc.Lock.Lock()
+	defer tgc.Lock.Unlock()
 	nc, err := nr.decodeTFConfig(ctx, d)
 	if err != nil {
 		return diag.FromErr(err)
@@ -685,16 +727,13 @@ func (nr *network) Create(ctx context.Context, d *schema.ResourceData, meta any)
 
 	id, isCluster := nr.endpoint(d)
 
+	parent := "node"
 	if isCluster {
-		_, err = tgc.Put(ctx, fmt.Sprintf("/cluster/%s/config/network", id), &nc)
-		if err != nil {
-			return diag.FromErr(err)
-		}
-	} else {
-		_, err = tgc.Put(ctx, fmt.Sprintf("/node/%s/config/network", id), &nc)
-		if err != nil {
-			return diag.FromErr(err)
-		}
+		parent = "cluster"
+	}
+	// Client errors can contain the full network document, including tunnel keys.
+	if _, err = tgc.Put(ctx, fmt.Sprintf("/%s/%s/config/network", parent, id), &nc); err != nil {
+		return diag.Errorf("cannot save network configuration for %s %s", parent, id)
 	}
 
 	d.SetId(id)
@@ -704,6 +743,9 @@ func (nr *network) Create(ctx context.Context, d *schema.ResourceData, meta any)
 
 func (nr *network) Read(ctx context.Context, d *schema.ResourceData, meta any) diag.Diagnostics {
 	tgc := tg.GetClient(meta)
+	if _, ok := d.GetOk("managed_gre"); ok {
+		return managedGRE(ctx, d, tgc, false)
+	}
 
 	id, isCluster := nr.endpoint(d)
 
@@ -721,7 +763,7 @@ func (nr *network) Read(ctx context.Context, d *schema.ResourceData, meta any) d
 			d.SetId("")
 			return nil
 		case err != nil:
-			return diag.FromErr(fmt.Errorf("cannot lookup cluster id=%s isCluster=%t %w", id, isCluster, err))
+			return diag.Errorf("cannot read network configuration for cluster %s", id)
 		}
 
 		if n.Config.Network != nil {
@@ -738,7 +780,7 @@ func (nr *network) Read(ctx context.Context, d *schema.ResourceData, meta any) d
 			d.SetId("")
 			return nil
 		case err != nil:
-			return diag.FromErr(err)
+			return diag.Errorf("cannot read network configuration for node %s", id)
 		}
 
 		tf.UpdateFromTG(n.Config.Network)

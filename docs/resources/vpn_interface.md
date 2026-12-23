@@ -3,12 +3,12 @@
 page_title: "tg_vpn_interface Resource - terraform-provider-tg"
 subcategory: ""
 description: |-
-  Manage a VPN interface for a node or a cluster.
+  Manage a VPN interface for a node or a cluster. Import with node/UUID/NETWORK/INTERFACE or cluster/FQDN/NETWORK/INTERFACE.
 ---
 
 # tg_vpn_interface (Resource)
 
-Manage a VPN interface for a node or a cluster.
+Manage a VPN interface for a node or a cluster. Import with node/UUID/NETWORK/INTERFACE or cluster/FQDN/NETWORK/INTERFACE.
 
 ## Example Usage
 
